@@ -349,10 +349,46 @@ def fetch_payment_data_from_ssm(company_name):
     decoded = base64.b64decode(encoded).decode("utf-8")
     payment_data = json.loads(decoded)
 
-    number = str(payment_data.get("card_number") or payment_data.get("number") or "")
+    number = card_digits(payment_data)
     print(f"  \U0001f4b3 Payment card fetched from SSM (****{number[-4:] if number else '????'}, redacted)")
 
     return payment_data
+
+
+# Published processor test numbers. SunBiz declines them, so a LIVE filing paid
+# with one fails at the last step after the whole form was filled. /llc/payment
+# held Stripe's 4242 test card from 2025-12-04 and nothing said so.
+TEST_CARD_NUMBERS = {
+    "4242424242424242", "4000056655665556", "5555555555554444",
+    "4111111111111111", "378282246310005", "6011111111111117",
+}
+
+
+def card_digits(payment_data):
+    """Card number as digits only. The SSM JSON stores it as cc_number."""
+    raw = (payment_data.get("cc_number") or payment_data.get("card_number")
+           or payment_data.get("number") or "")
+    return re.sub(r"\D", "", str(raw))
+
+
+def payment_card_problem(payment_data):
+    """Why this card cannot pay a real SunBiz filing, or None if it can."""
+    number = card_digits(payment_data)
+    if not number:
+        return "no card number in /llc/payment"
+    if number in TEST_CARD_NUMBERS:
+        return f"/llc/payment holds a processor TEST card (****{number[-4:]})"
+    try:
+        month = int(payment_data.get("cc_exp_month") or 0)
+        year = int(payment_data.get("cc_exp_year") or 0)
+        if year < 100:
+            year += 2000
+        now = datetime.now()
+        if month and year and (year, month) < (now.year, now.month):
+            return f"/llc/payment card ****{number[-4:]} expired {month:02d}/{year}"
+    except ValueError:
+        pass
+    return None
 
 
 # ===================== AIRTABLE =====================

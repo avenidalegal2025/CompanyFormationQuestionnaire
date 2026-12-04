@@ -70,6 +70,75 @@ def probe(url):
         return 0
 
 
+# Container-image Lambdas the app calls by name. They are not in the deploy
+# manifest (CI cannot build them) and had no monitor at all. AWS parks an image
+# function as Inactive after weeks without calls; the next call then fails with
+# "Lambda is initializing" while it re-pulls the image, and if the ECR repo
+# policy does not allow lambda.amazonaws.com the restore fails for good
+# (docx-to-pdf-lambda: ImageAccessDenied, found 2026-12-04). Calling them every
+# 6 hours keeps them Active; a bare call is rejected before any browser or
+# proxy starts, so it costs nothing.
+CONTAINER_FUNCTIONS = [
+    ("sunbiz-lambda-latest", "us-west-1"),  # Florida name check
+    ("docx-to-pdf-lambda", "us-west-2"),    # DOCX -> PDF for client documents
+]
+
+
+def _aws_json(env, region, *args):
+    r = subprocess.run(["aws", "--region", region, *args, "--output", "json"],
+                       env=env, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        return None, (r.stderr.strip().splitlines() or ["aws error"])[-1]
+    return json.loads(r.stdout or "null"), None
+
+
+def _invoke(env, region, name):
+    out = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), f"probe-{name}.json")
+    meta, err = _aws_json(env, region, "lambda", "invoke", "--function-name", name,
+                          "--cli-binary-format", "raw-in-base64-out",
+                          "--payload", "{}", out)
+    if err:
+        return err
+    if meta.get("FunctionError"):
+        return f"FunctionError={meta['FunctionError']}"
+    return None
+
+
+def check_container_functions(env):
+    import time
+    failures = []
+    for name, region in CONTAINER_FUNCTIONS:
+        cfg, err = _aws_json(env, region, "lambda", "get-function-configuration",
+                             "--function-name", name)
+        if err:
+            print(f"  🔴 {name:<52} cannot read state: {err}")
+            failures.append((name, f"cannot read state: {err}"))
+            continue
+        state, reason = cfg.get("State"), cfg.get("StateReasonCode")
+        if state == "Inactive" and reason == "Idle":
+            # Wake it: the first call starts the restore, then wait for Active.
+            _invoke(env, region, name)
+            for _ in range(24):
+                time.sleep(10)
+                cfg, _ = _aws_json(env, region, "lambda", "get-function-configuration",
+                                   "--function-name", name)
+                state, reason = cfg.get("State"), cfg.get("StateReasonCode")
+                if state != "Pending":
+                    break
+        if state != "Active":
+            why = f"{state} ({reason}): {cfg.get('StateReason')}"
+            print(f"  🔴 {name:<52} {why}")
+            failures.append((name, why))
+            continue
+        err = _invoke(env, region, name)
+        if err:
+            print(f"  🔴 {name:<52} Active but invoke failed: {err}")
+            failures.append((name, f"invoke failed: {err}"))
+        else:
+            print(f"  ✓ {name:<52} Active, answered a bare call (kept warm)")
+    return failures
+
+
 def main():
     manifest = json.load(open(os.path.join(SRC, "deploy-manifest.json")))
     env = aws_env()
@@ -104,6 +173,8 @@ def main():
             print(f"  ✓ {name:<52} HTTP {status} (rejects bare probe — healthy)")
         else:
             print(f"  ✓ {name:<52} HTTP {status}")
+
+    failures += check_container_functions(env)
 
     print(f"\n{'🔴 FAIL: ' + ', '.join(n for n, _ in failures) if failures else '✅ PASS'}")
     for name, why in failures:

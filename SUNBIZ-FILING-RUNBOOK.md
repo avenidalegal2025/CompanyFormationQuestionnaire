@@ -2,6 +2,20 @@
 
 Live demo: Friday 2026-09-25, 5:00 PM — Antonio watches a real company get formed end-to-end.
 
+## State as of 2026-12-04 (read first)
+
+- `autofill-watcher.service` was retired on 2026-09-29 and nothing replaced it, so nothing filed
+  until 2026-12-04. The `sunbiz-filing.service` boot unit (run once → shut the box down) expected
+  `LLCTriggerLambda` to start the instance, but nothing in the app calls that Lambda. It is now
+  **disabled**: after any reboot it would stop the box for good. The watcher is the only runner
+  again (Restart=always, 30 s).
+- The watcher now **refuses live filing while `/llc/payment` holds a test or expired card**.
+  Since 2025-12-04 it has held Stripe's 4242 test card. Until a real card is saved there, the
+  journal shows `LIVE filing refused: ... TEST card` and the 6-hourly health check fails with
+  that line. Paid records stay armed (Autofill=Yes) and are filed on the first pass after the fix.
+- The health check also keeps `sunbiz-lambda-latest` and `docx-to-pdf-lambda` warm. Image
+  Lambdas go Inactive when idle, and docx-to-pdf failed to come back (ECR policy, fixed 2026-12-04).
+
 ## The chain
 
 Questionnaire → Stripe payment → webhook generates documents + Twilio + Airtable record →

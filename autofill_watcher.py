@@ -61,6 +61,8 @@ from filing_utils import (
     upload_filing_video,
     VIDEO_AIRTABLE_FIELD,
     RA_ENV_VARS,
+    fetch_payment_data_from_ssm,
+    payment_card_problem,
 )
 
 # Configuration - set these environment variables on EC2
@@ -351,10 +353,28 @@ def require_real_registered_agent():
         sys.exit(2)
 
 
+def require_live_payment_card():
+    """A live filing paid with a test or expired card fills the whole SunBiz
+    form and then declines. Refuse to start instead, before any record is
+    touched, so paid clients stay armed until the card is fixed. The health
+    check (lambda-monitoring.yml) greps for this line."""
+    if REHEARSAL:
+        return
+    try:
+        problem = payment_card_problem(fetch_payment_data_from_ssm("watcher-startup"))
+    except Exception as e:  # SSM unreachable is also a reason not to file
+        problem = f"could not read /llc/payment ({type(e).__name__})"
+    if problem:
+        print(f"❌ LIVE filing refused: {problem}. Put a real card in SSM /llc/payment. "
+              f"No records were touched.")
+        sys.exit(2)
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     _lock = acquire_single_instance_lock()
     require_real_registered_agent()
+    require_live_payment_card()
     if REHEARSAL:
         print("🎭 REHEARSAL MODE (DRY_RUN/TEST_CARD) — Airtable records will not be modified")
 
