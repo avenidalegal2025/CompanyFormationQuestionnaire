@@ -1,25 +1,28 @@
 "use client";
+import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
 import Image from "next/image";
 import Link from "next/link";
 
 export default function SignInPage() {
-  // Safe auto-redirect: only when no error and we haven't already attempted
-  if (typeof window !== 'undefined') {
+  // Auto-start Auth0 once per callbackUrl unless we came back with an error.
+  // It must go through signIn(): NextAuth only starts a provider on a POST with
+  // its CSRF token. The old code did a GET to /api/auth/signin/auth0, which
+  // NextAuth answers with "?error=auth0", so every signed-out visit to /client
+  // landed on an error message (found 2026-12-04). It runs in an effect because
+  // reading window during render made server and client HTML differ (React #418).
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const callbackUrl = params.get("callbackUrl") || "/";
-    const hasError = !!params.get("error");
+    const err = params.get("error");
+    setError(err);
+    if (err) return;
     const attemptKey = `auth_attempt_${callbackUrl}`;
-
-    if (!hasError) {
-      const attempted = sessionStorage.getItem(attemptKey);
-      if (!attempted) {
-        sessionStorage.setItem(attemptKey, "1");
-        const providerUrl = `/api/auth/signin/auth0?callbackUrl=${encodeURIComponent(callbackUrl)}`;
-        window.location.replace(providerUrl);
-      }
-    }
-  }
+    if (sessionStorage.getItem(attemptKey)) return;
+    sessionStorage.setItem(attemptKey, "1");
+    void signIn("auth0", { callbackUrl });
+  }, []);
 
   return (
     <main className="min-h-screen flex items-center justify-center bg-gray-50 p-6">
@@ -44,13 +47,9 @@ export default function SignInPage() {
               Continuar con Auth0
             </button>
             {/* Show error if present to avoid silent loops */}
-            {typeof window !== 'undefined' && (() => {
-              const params = new URLSearchParams(window.location.search);
-              const err = params.get('error');
-              return err ? (
-                <p className="text-sm text-red-600 text-center">Error de autenticación: {err}. Intenta nuevamente.</p>
-              ) : null;
-            })()}
+            {error ? (
+              <p className="text-sm text-red-600 text-center">Error de autenticación: {error}. Intenta nuevamente.</p>
+            ) : null}
           </div>
 
           <p className="text-xs text-gray-500 mt-6 text-center">
