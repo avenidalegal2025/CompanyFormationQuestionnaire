@@ -9,8 +9,27 @@ const ADMIN_EMAILS = [
   'rodolfo@avenidalegal.lat',
 ];
 
+/**
+ * The app's public address is formar.avenidalegal.com (2026-12-04). NEXTAUTH_URL
+ * points there, so a sign-in started on the old vercel.app host would set its
+ * state cookie on one domain and come back on the other ("State cookie was
+ * missing"). Pages on the old host therefore move to the new one. /api stays
+ * where it is: the Stripe webhook and other callers POST to the old host and do
+ * not follow redirects.
+ */
+const OLD_HOST = 'company-formation-questionnaire.vercel.app';
+const NEW_ORIGIN = 'https://formar.avenidalegal.com';
+
 export async function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
+
+  if (request.headers.get('host') === OLD_HOST && !pathname.startsWith('/api/')) {
+    return NextResponse.redirect(`${NEW_ORIGIN}${pathname}${search}`, 308);
+  }
+
+  if (!pathname.startsWith('/client') && !pathname.startsWith('/admin')) {
+    return NextResponse.next();
+  }
 
   // Get session token (works with both secure and non-secure cookies)
   const token = await getToken({
@@ -46,8 +65,6 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: [
-    '/client/:path*',
-    '/admin/:path*',
-  ],
+  // Every page (for the old-host redirect); static assets and /api excluded.
+  matcher: ['/((?!api/|_next/|favicon.ico|.*\\.[a-zA-Z0-9]+$).*)'],
 };
